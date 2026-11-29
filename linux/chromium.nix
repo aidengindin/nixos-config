@@ -55,8 +55,8 @@ let
   # uBlock Origin is no longer on the Chrome Web Store (MV2 removal).
   # Load it directly from the GitHub release as an unpacked extension.
   uBlockOrigin = pkgs.fetchzip {
-    url = "https://github.com/gorhill/uBlock/releases/download/1.76.2/uBlock0_1.76.2.chromium.zip";
-    sha256 = "sha256-ccnjALMYuYWluk8ZVPivPmNZIhdJpl31814bmAQ+H7Q=";
+    url = "https://github.com/gorhill/uBlock/releases/download/1.76.6/uBlock0_1.76.6.chromium.zip";
+    sha256 = "sha256-OYAK0tkV1SgM+piRnPnfFy/WKsxt1bpC8SWlFXoO9e0=";
   };
 in
 {
