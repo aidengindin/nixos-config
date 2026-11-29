@@ -2,6 +2,7 @@
   config,
   pkgs,
   lib,
+  unstablePkgs,
   ...
 }:
 let
@@ -12,6 +13,13 @@ let
     mkOption
     types
     ;
+
+  # Stable deno 2.9.8 has no binary in cache.nixos.org because its rusty-v8
+  # 150.4.0 source build fails at `gn gen` ("Assignment had no effect" in the
+  # clang_ppc64 toolchain). yt-dlp uses deno as its JS runtime, so this broke
+  # yt-dlp and mpv. Unstable ships the same deno version prebuilt. Drop this
+  # once stable deno builds again.
+  denoOverlay = final: prev: { deno = unstablePkgs.deno; };
 in
 {
   options.agindin.desktop = {
@@ -104,7 +112,11 @@ in
           };
         });
       })
+      denoOverlay
     ];
+    # home-manager builds its own pkgs (no useGlobalPkgs), and mpv pulls in
+    # yt-dlp from there.
+    home-manager.users.agindin.nixpkgs.overlays = [ denoOverlay ];
 
     # Packages that should be installed on all desktop systems
     environment.systemPackages = with pkgs; [
