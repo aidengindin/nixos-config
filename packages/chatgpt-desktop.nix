@@ -19,8 +19,8 @@
 let
   inherit (pkgs) lib;
 
-  version = "26.1117.41037";
-  hash = "sha256-gw4lG2ykrUX+aQQSenkOjwD3wm7UyAOUc/cyPHxOJpI=";
+  version = "26.1120.50957";
+  hash = "sha256-6Ks435bWBw/V1FgqYGSQY3coJDu1Kentrhmz8KbmZNI=";
 in
 pkgs.stdenv.mkDerivation {
   pname = "chatgpt-desktop";

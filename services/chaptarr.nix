@@ -32,7 +32,7 @@ in
 
     image = mkOption {
       type = types.str;
-      default = "chaptarr/chaptarr:0.9.999@sha256:4a38f9600281ec0d27aaabf6d90086edc2c67d44168fa41d0426c06a27f53da1";
+      default = "chaptarr/chaptarr:0.9.1000@sha256:bacb27cc04abe1900412df45ad5ad4e392368fe3e783012824b2ad768c72daa1";
       description = ''
         Pinned to tag and digest rather than tracking `latest`. Chaptarr is pre-1.0
         and publishes a pre-release every few days, so upgrades are a reviewed
