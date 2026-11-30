@@ -45,6 +45,11 @@
   # services) through their Tailscale subnet routes when away from home.
   # Linux clients ignore advertised routes unless told to accept them.
   services.tailscale.extraSetFlags = [ "--accept-routes" ];
+  # Those routes win even at home, so replies to a server's LAN address leave
+  # through tailscale0 while its multicast still arrives over Wi-Fi. Strict
+  # reverse-path filtering then drops that multicast, which hid lorien's mDNS A
+  # record and broke printing. "client" switches the filter to loose.
+  services.tailscale.useRoutingFeatures = "client";
 
   agindin.kanata = {
     enable = true;

@@ -91,11 +91,14 @@ let
     WebInterface Yes
     DefaultAuthType Basic
 
-    # @LOCAL is every subnet on the host's interfaces; the firewall already
-    # limits port 631 to the LAN.
+    # @LOCAL is every subnet on the host's interfaces. Tailnet clients that
+    # accept this host's /32 subnet route reach its LAN address through
+    # Tailscale, even from home, and arrive from their 100.x address, so the
+    # tailnet range is allowed too; the tailnet ACLs decide who gets that far.
     <Location />
       Order allow,deny
       Allow @LOCAL
+      Allow 100.64.0.0/10
     </Location>
 
     # Administration only from inside the container (docker exec), where
