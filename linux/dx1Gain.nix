@@ -1,7 +1,9 @@
 # TOPPING DX1 II headphone gain control: installs `dx1-gain` and grants the
 # logged-in user access to the DAC's HID control interface.
 #
-# Hyprland binds Super+Ctrl+G to `dx1-gain toggle --notify`
+# The DAC cannot report its current gain, only push changes as they happen.
+# A user service (`dx1-gain watch`) records those pushes so `toggle` knows
+# which way to flip. Hyprland binds Super+Ctrl+G to `dx1-gain toggle --notify`
 # (linux/hypr/hyprland.lua). The wire protocol is documented in
 # packages/dx1_gain.py.
 {
@@ -19,6 +21,16 @@ in
 
   config = mkIf cfg.enable {
     environment.systemPackages = [ customPkgs.dx1-gain ];
+
+    systemd.user.services.dx1-gain-watch = {
+      description = "Track TOPPING DX1 II headphone gain changes";
+      wantedBy = [ "default.target" ];
+      serviceConfig = {
+        ExecStart = "${lib.getExe customPkgs.dx1-gain} watch";
+        Restart = "always";
+        RestartSec = 5;
+      };
+    };
 
     # Today the QMK rules' catch-all hidraw rule also grants this access, but
     # that is incidental. TOPPING reuses 152a:8750 across models. The script
