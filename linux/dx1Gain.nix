@@ -35,8 +35,13 @@ in
     # Today the QMK rules' catch-all hidraw rule also grants this access, but
     # that is incidental. TOPPING reuses 152a:8750 across models. The script
     # matches the product name before writing, so a broad rule here is safe.
+    #
+    # The second rule covers the raw USB node, which TOPPING's web app needs
+    # for firmware updates over WebUSB. The DAC re-enumerates into DFU mode
+    # with the same 152a:8750, so one rule covers both modes.
     services.udev.extraRules = ''
       KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="152a", ATTRS{idProduct}=="8750", MODE="0660", TAG+="uaccess"
+      SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="152a", ATTR{idProduct}=="8750", MODE="0660", TAG+="uaccess"
     '';
   };
 }
