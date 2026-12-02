@@ -103,7 +103,7 @@ let
     ] "";
     brightness = script "brightness" [
       ddcutil
-      swayosd
+      pkgs.swayosd # not the swayosd client-path string bound above
       config.programs.hyprland.package
       jq
       gawk
@@ -122,7 +122,7 @@ let
     # DAC-aware volume keys; see scripts/volume.sh and linux/dx1ctl.nix.
     volume = script "volume" [
       wireplumber
-      swayosd
+      pkgs.swayosd # not the swayosd client-path string bound above
       gawk
       gnugrep
       libnotify
