@@ -127,6 +127,7 @@ let
       gnugrep
       libnotify
       procps
+      socat
     ] "dx1ctl=${lib.optionalString config.agindin.dx1ctl.enable (getExe customPkgs.dx1ctl)}\n";
     nixRun = script "nix-run" [
       config.nix.package
@@ -400,9 +401,9 @@ let
 in
 {
   config = mkIf (cfg.enable && cfg.shell == "diy") {
-    # Refresh the bar's volume module when the DAC's gain or volume changes.
+    # Refresh the bar and show the OSD when the DAC's gain or volume changes.
     systemd.user.services.dx1ctl-watch.environment = mkIf config.agindin.dx1ctl.enable {
-      DX1CTL_ON_CHANGE = "${pkgs.procps}/bin/pkill -RTMIN+13 -x waybar";
+      DX1CTL_ON_CHANGE = "${getExe scripts.volume} dx1-event";
     };
 
     # Shell binds appended to hyprland.lua (mainMod is a local defined there).

@@ -1,6 +1,7 @@
 # Volume keys, waybar's volume module, and its scroll/middle-click.
 #   volume up|down|mute   adjust the default output and show the OSD
 #   volume status         waybar JSON for the default output
+#   volume dx1-event      $DX1CTL_ON_CHANGE hook for `dx1ctl watch`
 #
 # When the default sink is the TOPPING DX1 II and dx1ctl is enabled
 # (agindin.dx1ctl), this adjusts the DAC's own analog volume and shows it in
@@ -8,13 +9,18 @@
 # stream reaches the DAC unattenuated. Any other sink goes through swayosd
 # and shows a percentage, as before.
 #
-# `dx1ctl watch` keeps the DAC's volume in $XDG_RUNTIME_DIR/dx1ctl/volume,
-# including knob and remote changes, and signals waybar (RTMIN+13) when it
-# changes. `status` reads that file and falls back to asking the DAC.
+# For the DAC, up/down/mute are handed to the `dx1ctl watch` daemon over its
+# socket and return at once. The daemon updates its target immediately,
+# coalesces writes to the DAC, and calls back `volume dx1-event`, which
+# refreshes waybar (RTMIN+13) and shows the OSD for key presses. The daemon
+# keeps the volume in $XDG_RUNTIME_DIR/dx1ctl/volume, including knob and
+# remote changes, and `status` reads that. Without the daemon, this falls
+# back to running `dx1ctl volume` directly, which is slower.
 # $dx1ctl comes from the preamble and is empty when the module is disabled.
 
 action=${1:?usage: volume up|down|mute|status}
-dx1_state="${XDG_RUNTIME_DIR:-/run/user/$UID}/dx1ctl/volume"
+dx1_dir="${XDG_RUNTIME_DIR:-/run/user/$UID}/dx1ctl"
+dx1_state="$dx1_dir/volume"
 
 refresh() { pkill -RTMIN+13 -x waybar || true; }
 
@@ -74,10 +80,33 @@ status() {
   fi
 }
 
-if [[ "$action" == status ]]; then
+osd_db() { # $1 = raw 0-990, $2 = muted
+  local text icon=sink-volume-high-symbolic # swayosd's own icon names
+  text=$(db "$1")
+  if (($2)); then
+    icon=sink-volume-muted-symbolic
+    text="$text (muted)"
+  fi
+  # "=" form: the text starts with "-", which would otherwise parse as a flag.
+  swayosd-client --custom-icon "$icon" \
+    --custom-progress "$(awk -v r="$1" 'BEGIN { print r / 990 }')" \
+    "--custom-progress-text=$text" >/dev/null 2>&1 || true
+}
+
+case "$action" in
+status)
   status
   exit 0
-fi
+  ;;
+dx1-event)
+  refresh
+  if [[ "${DX1CTL_EVENT:-}" == volume && "${DX1CTL_ORIGIN:-}" == command &&
+    -n "${DX1CTL_VOLUME:-}" ]]; then
+    osd_db "$DX1CTL_VOLUME" "${DX1CTL_MUTED:-0}"
+  fi
+  exit 0
+  ;;
+esac
 
 if ! is_dx1; then
   case "$action" in
@@ -90,9 +119,18 @@ if ! is_dx1; then
   exit 0
 fi
 
-wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0
-wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
+# Keep PipeWire at 100% for the DAC, off the key-press critical path.
+{
+  wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0
+  wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
+} >/dev/null 2>&1 &
 
+if printf 'volume %s' "$action" |
+  socat -u - "UNIX-SENDTO:$dx1_dir/socket" 2>/dev/null; then
+  exit 0 # the daemon publishes and calls back dx1-event
+fi
+
+# No daemon: do it directly (slower; each step waits for the DAC).
 if ! out=$("$dx1ctl" volume "$action" --porcelain 2>&1); then
   notify-send --app-name=dx1ctl --urgency=normal \
     --hint=string:x-canonical-private-synchronous:dx1ctl \
@@ -100,15 +138,5 @@ if ! out=$("$dx1ctl" volume "$action" --porcelain 2>&1); then
   exit 1
 fi
 refresh
-
 read -r raw muted <<<"$out"
-text=$(db "$raw")
-icon=sink-volume-high-symbolic # swayosd's own icon names
-if ((muted)); then
-  icon=sink-volume-muted-symbolic
-  text="$text (muted)"
-fi
-# "=" form: the text starts with "-", which would otherwise parse as a flag.
-swayosd-client --custom-icon "$icon" \
-  --custom-progress "$(awk -v r="$raw" 'BEGIN { print r / 990 }')" \
-  "--custom-progress-text=$text" >/dev/null 2>&1 || true
+osd_db "$raw" "$muted"

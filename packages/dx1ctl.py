@@ -21,13 +21,18 @@ volume (needs firmware 16.x, see "Protocol eras" below)
   --porcelain  print "<raw 0-990> <muted 0|1>" instead
 
 watch
-  Runs forever. Records gain in $XDG_RUNTIME_DIR/dx1ctl/gain, learnt from
-  the pushes the DAC sends when gain changes (remote, this tool, web app).
-  On firmware 16.x it also keeps the active volume in .../dx1ctl/volume
-  ("<raw> <muted>"), read on connect and then updated from the DAC's pushes
-  (knob, remote, host). State is cleared on logout and whenever the DAC
-  reconnects. After each change it runs $DX1CTL_ON_CHANGE (through sh -c)
-  if set, e.g. "pkill -RTMIN+13 -x waybar".
+  Runs forever as the DAC's daemon (a user service). It records gain in
+  $XDG_RUNTIME_DIR/dx1ctl/gain, learnt from the pushes the DAC sends when
+  gain changes. On firmware 16.x it also keeps the active volume in
+  .../dx1ctl/volume ("<raw> <muted>"): read on connect, then updated from
+  the DAC's pushes (knob, remote, host).
+  It also takes "volume up|down|mute" datagrams on .../dx1ctl/socket and
+  applies them to a target at once, publishing it before the DAC answers.
+  It keeps at most one write in flight and sends the latest target when
+  that write is acknowledged, so a held key never queues up writes.
+  For example: printf 'volume up' | socat -u - UNIX-SENDTO:$XDG_RUNTIME_DIR/dx1ctl/socket
+  State is cleared on logout and whenever the DAC reconnects. After each
+  change it runs $DX1CTL_ON_CHANGE through sh -c, if set; see Daemon.
 
 The DX1 II's own controls are the knob, the IR remote and TOPPING's
 Chromium-only web app (https://home.toppingaudio.com). The web app talks to a
@@ -500,93 +505,272 @@ def format_db(raw):
     return "%.1f dB" % (raw / 10 - 99)
 
 
-# --- watch ----------------------------------------------------------------
+# --- watch (daemon) -------------------------------------------------------
 
 
-def initial_output_group():
-    """Read the output group once, on Next firmware only; {} otherwise."""
-    try:
-        with Dx1() as dac:
-            if dac.read(COMMANDS["feature_flag"]) != FEATURE_NEXT:
-                return {}
-            return dac.read_group(COMMANDS["output"], OUT_FRAMES)
-    except (DeviceError, OSError):
-        return {}
+def socket_path():
+    return state_path("socket")
 
 
-def record_volume(group):
-    """Save the active volume from a (possibly partial) group.
+class Daemon:
+    """Owns the DAC while running: tracks gain and volume, and applies
+    volume commands from the socket without waiting on the device.
 
-    Returns True if it changed.
+    Commands are datagrams on $XDG_RUNTIME_DIR/dx1ctl/socket: "volume up",
+    "volume down" or "volume mute". Each one updates a target immediately,
+    which is what gets published (state file and hook), so feedback does
+    not wait for the DAC. At most one write is in flight. When it is
+    acknowledged, the latest target is sent if it has moved on, so a held
+    key costs one write per round trip, not one per repeat.
+
+    After each published change, $DX1CTL_ON_CHANGE runs through `sh -c` with
+    DX1CTL_EVENT (gain|volume), DX1CTL_ORIGIN (command|device),
+    DX1CTL_GAIN, DX1CTL_VOLUME (raw 0-990) and DX1CTL_MUTED (0|1) set.
+    Runs are coalesced: while one is running, only the latest change is
+    queued.
     """
-    if not all(i in group for i in range(1, OUT_MUTE + 1)):
-        return False
-    try:
-        raw, muted = active_volume(group)
-    except DeviceError:
-        return False
-    text = "%d %d" % (raw, muted)
-    if text == load_state("volume"):
-        return False
-    save_state("volume", text)
-    print("volume: %s%s" % (format_db(raw), " (muted)" if muted else ""),
-          flush=True)
-    return True
+
+    WRITE_TIMEOUT = 0.6
+
+    def __init__(self):
+        self.hook = os.environ.get("DX1CTL_ON_CHANGE")
+        self.hook_proc = None
+        self.hook_queued = None
+        self.fd = None
+        self.sock = None
+        self.reset()
+
+    def reset(self):
+        self.next = False
+        self.group = {}
+        self.pending_volume = None  # target raw value for the active field
+        self.pending_mute = None  # target mute bits
+        self.inflight = None  # (field, value, sent_at)
+        self.published = None
+
+    # -- plumbing ----------------------------------------------------------
+
+    def open_socket(self):
+        import socket
+
+        path = socket_path()
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(path)
+        os.chmod(path, 0o600)
+
+    def send(self, frame_type, cmd, value, total=1, cur=1):
+        frame = build_frame(frame_type, cmd, value, total, cur)
+        os.write(self.fd, b"\x00" + frame)
+
+    def emit(self, event, origin):
+        if not self.hook:
+            return
+        raw, muted = self.shown() or ("", "")
+        env = dict(
+            os.environ,
+            DX1CTL_EVENT=event,
+            DX1CTL_ORIGIN=origin,
+            DX1CTL_GAIN=load_gain() or "unknown",
+            DX1CTL_VOLUME=str(raw),
+            DX1CTL_MUTED=str(int(muted)) if muted != "" else "",
+        )
+        if self.hook_queued and self.hook_queued["DX1CTL_ORIGIN"] == "command":
+            env["DX1CTL_ORIGIN"] = "command"  # keep the OSD for a key press
+        self.hook_queued = env
+        self.run_hook()
+
+    def run_hook(self):
+        if self.hook_proc and self.hook_proc.poll() is None:
+            return
+        self.hook_proc = None
+        if self.hook_queued:
+            env, self.hook_queued = self.hook_queued, None
+            self.hook_proc = subprocess.Popen(["sh", "-c", self.hook], env=env)
+
+    # -- state -------------------------------------------------------------
+
+    def target(self):
+        """(kind, field) for the active output, or None if unknown."""
+        if not self.next or any(
+            i not in self.group for i in range(1, OUT_MUTE + 1)
+        ):
+            return None
+        if self.group[OUT_STATE] & 8:  # fixed 0 dB
+            return None
+        return control_target(self.group[OUT_STATE])
+
+    def shown(self):
+        """(raw, muted) to display: the pending target, else the device."""
+        tgt = self.target()
+        if not tgt:
+            return None
+        kind, field = tgt
+        raw = self.pending_volume
+        if raw is None:
+            raw = self.group[field]
+        mute = self.pending_mute
+        if mute is None:
+            mute = self.group[OUT_MUTE]
+        return raw, bool(mute & (1 if kind == "analog" else 2))
+
+    def publish(self, origin):
+        shown = self.shown()
+        if shown == self.published:
+            return
+        self.published = shown
+        if shown is None:
+            clear_state("volume")
+        else:
+            save_state("volume", "%d %d" % shown)
+            print("volume: %s%s" % (format_db(shown[0]),
+                                    " (muted)" if shown[1] else ""),
+                  flush=True)
+        self.emit("volume", origin)
+
+    def forget(self):
+        clear_state("gain")  # changes made while away are invisible
+        clear_state("volume")
+        self.reset()
+        self.emit("gain", "device")
+
+    # -- device traffic ----------------------------------------------------
+
+    def maybe_send(self):
+        if self.inflight or self.fd is None:
+            return
+        tgt = self.target()
+        if not tgt:
+            self.pending_volume = self.pending_mute = None
+            return
+        _, field = tgt
+        for index, want, attr in (
+            (OUT_MUTE, self.pending_mute, "pending_mute"),
+            (field, self.pending_volume, "pending_volume"),
+        ):
+            if want is None:
+                continue
+            if want == self.group[index]:
+                setattr(self, attr, None)
+                continue
+            self.send(TYPE_WRITE, COMMANDS["output"], want, OUT_FRAMES, index)
+            self.inflight = (index, want, time.monotonic())
+            print("write: output[%d] = %d" % (index, want), flush=True)
+            return
+
+    def on_frame(self, cmd, value, total, cur, ftype):
+        if cmd == COMMANDS["gain"] and total == 1:
+            name = GAIN_NAMES.get(value)
+            if name and name != load_gain():
+                save_state("gain", name)
+                print("gain: %s" % name, flush=True)
+                self.emit("gain", "device")
+        elif cmd == COMMANDS["feature_flag"] and total == 1:
+            self.next = value == FEATURE_NEXT
+            if self.next:
+                self.send(TYPE_READ, COMMANDS["output"], 0)
+        elif cmd == COMMANDS["output"] and total == OUT_FRAMES:
+            if not 1 <= cur <= OUT_FRAMES:
+                return
+            self.group[cur] = value
+            if self.inflight and ftype == TYPE_WRITE_ACK:
+                if cur == self.inflight[0]:
+                    self.inflight = None
+            self.maybe_send()
+            self.publish("device")
+
+    def on_command(self, words):
+        if words[:1] != ["volume"] or len(words) != 2:
+            return
+        tgt = self.target()
+        if not tgt:
+            print("ignored %r: volume unknown or unsupported" % " ".join(words),
+                  flush=True)
+            return
+        kind, field = tgt
+        if words[1] in ("up", "down"):
+            base = self.pending_volume
+            if base is None:
+                base = self.group[field]
+            direction = 1 if words[1] == "up" else -1
+            self.pending_volume = step_volume(base, direction)
+        elif words[1] == "mute":
+            base = self.pending_mute
+            if base is None:
+                base = self.group[OUT_MUTE]
+            self.pending_mute = base ^ (1 if kind == "analog" else 2)
+        else:
+            return
+        self.publish("command")
+        self.maybe_send()
+
+    # -- main loop ---------------------------------------------------------
+
+    def poll(self, timeout):
+        """Wait for device frames, commands or timers; one pass."""
+        if self.inflight:
+            left = self.inflight[2] + self.WRITE_TIMEOUT - time.monotonic()
+            timeout = max(0, min(timeout, left)) if timeout else max(0, left)
+        if self.hook_proc:
+            timeout = min(timeout, 0.05) if timeout is not None else 0.05
+        fds = [self.sock] + ([self.fd] if self.fd is not None else [])
+        ready = select.select(fds, [], [], timeout)[0]
+        if self.sock in ready:
+            msg = self.sock.recv(256).decode(errors="replace")
+            self.on_command(msg.split())
+        if self.fd is not None and self.fd in ready:
+            parsed = parse_frame(os.read(self.fd, 64))
+            if parsed:
+                self.on_frame(*parsed)
+        if self.inflight and (
+            time.monotonic() - self.inflight[2] > self.WRITE_TIMEOUT
+        ):
+            self.inflight = None  # lost; resend the latest target
+            self.maybe_send()
+        self.run_hook()
+
+    def run(self):
+        self.open_socket()
+        self.forget()
+        while True:
+            try:
+                self.fd = open_hidraw(os.O_RDWR)
+            except DeviceError:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    self.poll(max(0, deadline - time.monotonic()))
+                continue
+            self.send(TYPE_READ, COMMANDS["feature_flag"], 0)
+            try:
+                while True:
+                    self.poll(None)
+            except OSError:
+                pass  # device went away
+            finally:
+                os.close(self.fd)
+                self.fd = None
+            self.forget()
 
 
 def watch():
-    """Track gain and volume, reconnecting when the DAC is replugged.
+    Daemon().run()
 
-    Gain is learnt only from the pushes the DAC sends when it changes.
-    Volume is read once on connect (Next firmware), then kept up to date
-    from the output-group frames the DAC sends on knob, remote and host
-    changes. After each recorded change, $DX1CTL_ON_CHANGE runs through
-    `sh -c` if set, e.g. to refresh a status bar.
-    """
-    hook = os.environ.get("DX1CTL_ON_CHANGE")
 
-    def changed():
-        if hook:
-            subprocess.run(["sh", "-c", hook], check=False)
+def send_command(words):
+    """Hand a command to a running `watch`; False if none is listening."""
+    import socket
 
-    def forget():
-        clear_state("gain")  # changes made while away are invisible
-        clear_state("volume")
-        changed()
-
-    forget()
-    while True:
-        try:
-            fd = open_hidraw(os.O_RDONLY)
-        except DeviceError:
-            time.sleep(2)
-            continue
-        group = initial_output_group()
-        if record_volume(group):
-            changed()
-        try:
-            while True:
-                select.select([fd], [], [])
-                parsed = parse_frame(os.read(fd, 64))
-                if not parsed:
-                    continue
-                cmd, value, total, cur, _ = parsed
-                if cmd == COMMANDS["gain"] and total == 1:
-                    name = GAIN_NAMES.get(value)
-                    if name and name != load_gain():
-                        save_state("gain", name)
-                        print("gain: %s" % name, flush=True)
-                        changed()
-                elif cmd == COMMANDS["output"] and total == OUT_FRAMES:
-                    if not 1 <= cur <= OUT_FRAMES:
-                        continue
-                    group[cur] = value
-                    if record_volume(group):
-                        changed()
-        except OSError:
-            forget()  # device went away
-        finally:
-            os.close(fd)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        s.sendto(" ".join(words).encode(), socket_path())
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 # --- CLI ------------------------------------------------------------------
