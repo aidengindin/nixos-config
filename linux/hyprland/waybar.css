@@ -63,7 +63,7 @@ tooltip label {
 #custom-pomodoro,
 #custom-ambient,
 #language,
-#wireplumber,
+#custom-volume,
 #custom-ddc,
 #backlight,
 #custom-battery,
@@ -87,7 +87,7 @@ tooltip label {
 #language,
 #network,
 #bluetooth,
-#wireplumber,
+#custom-volume,
 #custom-ddc,
 #backlight,
 #custom-battery {
@@ -198,7 +198,7 @@ tooltip label {
 }
 
 #network.disconnected,
-#wireplumber.muted,
+#custom-volume.muted,
 #bluetooth.off,
 #bluetooth.disabled {
   color: @overlay0;
