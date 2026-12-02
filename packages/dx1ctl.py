@@ -523,7 +523,7 @@ class Daemon:
     acknowledged, the latest target is sent if it has moved on, so a held
     key costs one write per round trip, not one per repeat.
 
-    After each published change, $DX1CTL_ON_CHANGE runs through `sh -c` with
+    After each published change, $DX1CTL_ON_CHANGE runs through /bin/sh -c with
     DX1CTL_EVENT (gain|volume), DX1CTL_ORIGIN (command|device),
     DX1CTL_GAIN, DX1CTL_VOLUME (raw 0-990) and DX1CTL_MUTED (0|1) set.
     Runs are coalesced: while one is running, only the latest change is
@@ -589,7 +589,13 @@ class Daemon:
         self.hook_proc = None
         if self.hook_queued:
             env, self.hook_queued = self.hook_queued, None
-            self.hook_proc = subprocess.Popen(["sh", "-c", self.hook], env=env)
+            # /bin/sh: a systemd user service's PATH has no shell on it.
+            try:
+                self.hook_proc = subprocess.Popen(
+                    ["/bin/sh", "-c", self.hook], env=env
+                )
+            except OSError as e:
+                print("hook failed: %s" % e, flush=True)
 
     # -- state -------------------------------------------------------------
 
