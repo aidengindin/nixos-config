@@ -35,7 +35,7 @@
   };
 
   agindin.qmk.enable = true;
-  agindin.dx1Gain.enable = true;
+  agindin.dx1ctl.enable = true;
 
   agindin.hyprland.enable = true;
   agindin.bluetooth.enable = true;

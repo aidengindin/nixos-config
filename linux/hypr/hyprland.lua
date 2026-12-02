@@ -255,8 +255,8 @@ hl.bind(mainMod .. " + N", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
 hl.bind(mainMod .. " + return", hl.dsp.exec_cmd("kitty --title kitty"))
 hl.bind(mainMod .. " + E",      hl.dsp.exec_cmd("kitty --detach yazi"))
 
--- TOPPING DX1 II headphone gain (linux/dx1Gain.nix)
-hl.bind(mainMod .. " + CTRL + G", hl.dsp.exec_cmd("dx1-gain toggle --notify"))
+-- TOPPING DX1 II headphone gain (linux/dx1ctl.nix)
+hl.bind(mainMod .. " + CTRL + G", hl.dsp.exec_cmd("dx1ctl gain toggle --notify"))
 
 
 -- Shell-specific binds (volume/brightness OSD, lock, clipboard, launcher, …)

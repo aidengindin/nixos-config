@@ -6,6 +6,7 @@
   config,
   lib,
   pkgs,
+  customPkgs,
   ...
 }:
 let
@@ -118,6 +119,14 @@ let
       rofi
       procps
     ] "sounds_dir=${ambientSounds}/sounds\n";
+    # DAC-aware volume keys; see scripts/volume.sh and linux/dx1ctl.nix.
+    volume = script "volume" [
+      wireplumber
+      swayosd
+      gawk
+      gnugrep
+      libnotify
+    ] "dx1ctl=${lib.optionalString config.agindin.dx1ctl.enable (getExe customPkgs.dx1ctl)}\n";
     nixRun = script "nix-run" [
       config.nix.package
       rofi
@@ -315,10 +324,10 @@ let
       ];
       max-volume = 100;
       on-click = getExe scripts.audio;
-      on-click-middle = "${swayosd} --output-volume mute-toggle";
+      on-click-middle = "${getExe scripts.volume} mute";
       on-click-right = getExe pkgs.pwvucontrol;
-      on-scroll-up = "${swayosd} --output-volume raise --max-volume 100";
-      on-scroll-down = "${swayosd} --output-volume lower";
+      on-scroll-up = "${getExe scripts.volume} up";
+      on-scroll-down = "${getExe scripts.volume} down";
     };
     # External monitor brightness over DDC/CI; hidden when none answers.
     "custom/ddc" = {
@@ -396,9 +405,9 @@ in
 
       -- Volume, with an on-screen display. Brightness keys act on the focused
       -- monitor: the laptop backlight, or an external monitor over DDC/CI.
-      hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("${swayosd} --output-volume raise --max-volume 100"), { locked = true, repeating = true })
-      hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("${swayosd} --output-volume lower"), { locked = true, repeating = true })
-      hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("${swayosd} --output-volume mute-toggle"), { locked = true })
+      hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("${getExe scripts.volume} up"), { locked = true, repeating = true })
+      hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("${getExe scripts.volume} down"), { locked = true, repeating = true })
+      hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("${getExe scripts.volume} mute"), { locked = true })
       hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("${swayosd} --input-volume mute-toggle"), { locked = true })
       hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("${getExe scripts.brightness} up"), { locked = true, repeating = true })
       hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("${getExe scripts.brightness} down"), { locked = true, repeating = true })

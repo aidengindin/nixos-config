@@ -1,11 +1,14 @@
-# TOPPING DX1 II headphone gain control: installs `dx1-gain` and grants the
-# logged-in user access to the DAC's HID control interface.
+# TOPPING DX1 II control: installs `dx1ctl` (headphone gain and volume) and
+# grants the logged-in user access to the DAC's HID control interface and
+# raw USB node.
 #
 # The DAC cannot report its current gain, only push changes as they happen.
-# A user service (`dx1-gain watch`) records those pushes so `toggle` knows
-# which way to flip. Hyprland binds Super+Ctrl+G to `dx1-gain toggle --notify`
-# (linux/hypr/hyprland.lua). The wire protocol is documented in
-# packages/dx1_gain.py.
+# A user service (`dx1ctl watch`) records those pushes so `dx1ctl gain
+# toggle` knows which way to flip. Hyprland binds Super+Ctrl+G to
+# `dx1ctl gain toggle --notify` (linux/hypr/hyprland.lua). With the DIY shell,
+# the volume keys drive the DAC's own volume when it is the default output
+# (linux/hyprland/scripts/volume.sh). The wire protocol is documented in
+# packages/dx1ctl.py.
 {
   config,
   lib,
@@ -14,28 +17,29 @@
   ...
 }:
 let
-  cfg = config.agindin.dx1Gain;
+  cfg = config.agindin.dx1ctl;
   inherit (lib) mkEnableOption mkIf;
 in
 {
-  options.agindin.dx1Gain.enable = mkEnableOption "TOPPING DX1 II gain control over USB";
+  options.agindin.dx1ctl.enable = mkEnableOption "TOPPING DX1 II gain and volume control over USB";
 
   config = mkIf cfg.enable {
-    environment.systemPackages = [ customPkgs.dx1-gain ];
+    environment.systemPackages = [ customPkgs.dx1ctl ];
 
-    systemd.user.services.dx1-gain-watch = {
+    systemd.user.services.dx1ctl-watch = {
       description = "Track TOPPING DX1 II headphone gain changes";
       wantedBy = [ "default.target" ];
       serviceConfig = {
-        ExecStart = "${lib.getExe customPkgs.dx1-gain} watch";
+        ExecStart = "${lib.getExe customPkgs.dx1ctl} watch";
         Restart = "always";
         RestartSec = 5;
       };
     };
 
-    # Today the QMK rules' catch-all hidraw rule also grants this access, but
-    # that is incidental. TOPPING reuses 152a:8750 across models. The script
-    # matches the product name before writing, so a broad rule here is safe.
+    # The first rule covers the HID control interface. Today the QMK rules'
+    # catch-all hidraw rule also grants this access, but that is incidental.
+    # TOPPING reuses 152a:8750 across models. dx1ctl matches the product name
+    # before writing, so a broad rule here is safe.
     #
     # The second rule covers the raw USB node, which TOPPING's web app needs
     # for firmware updates over WebUSB. The DAC re-enumerates into DFU mode

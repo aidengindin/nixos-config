@@ -15,7 +15,7 @@
     ./containers.nix
     ./deploymentUser.nix
     ./desktop.nix
-    ./dx1Gain.nix
+    ./dx1ctl.nix
     ./fingerprint.nix
     ./chromium.nix
     ./firefox.nix
