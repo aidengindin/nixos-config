@@ -21,10 +21,13 @@ volume (needs firmware 16.x, see "Protocol eras" below)
   --porcelain  print "<raw 0-990> <muted 0|1>" instead
 
 watch
-  Runs forever. Listens for gain changes (from the remote, this tool or the
-  web app) and records them in $XDG_RUNTIME_DIR/dx1ctl/gain. The state is
-  cleared on logout and whenever the DAC reconnects, because changes made
-  while it was disconnected cannot be seen.
+  Runs forever. Records gain in $XDG_RUNTIME_DIR/dx1ctl/gain, learnt from
+  the pushes the DAC sends when gain changes (remote, this tool, web app).
+  On firmware 16.x it also keeps the active volume in .../dx1ctl/volume
+  ("<raw> <muted>"), read on connect and then updated from the DAC's pushes
+  (knob, remote, host). State is cleared on logout and whenever the DAC
+  reconnects. After each change it runs $DX1CTL_ON_CHANGE (through sh -c)
+  if set, e.g. "pkill -RTMIN+13 -x waybar".
 
 The DX1 II's own controls are the knob, the IR remote and TOPPING's
 Chromium-only web app (https://home.toppingaudio.com). The web app talks to a
@@ -171,6 +174,7 @@ PRODUCT_NAME = "DX1 II"
 
 TYPE_READ = 0x10
 TYPE_WRITE = 0x20
+TYPE_WRITE_ACK = 0x21  # whole-group acknowledgement of a group write
 
 COMMANDS = {
     "gain": 0x7500,
@@ -218,7 +222,7 @@ def build_frame(frame_type, cmd, value, total=1, cur=1):
 
 
 def parse_frame(report):
-    """Return (cmd, value, total, cur) for a valid frame, else None."""
+    """Return (cmd, value, total, cur, type) for a valid frame, else None."""
     if len(report) < 15 or report[0:2] != b"\x22\x33":
         return None
     if report[13:15] != b"\x66\x77":
@@ -226,7 +230,8 @@ def parse_frame(report):
     if crc16_modbus(report[2:11]) != int.from_bytes(report[11:13], "big"):
         return None
     cmd = report[5] << 8 | report[6]
-    return (cmd, int.from_bytes(report[7:11], "big"), report[3], report[4])
+    value = int.from_bytes(report[7:11], "big")
+    return (cmd, value, report[3], report[4], report[2])
 
 
 def find_hidraw():
@@ -298,14 +303,14 @@ class Dx1:
     def read(self, cmd, timeout=1.0):
         """Single-frame read. Only for commands known to be readable."""
         self._send(TYPE_READ, cmd, 0)
-        for rcmd, value, total, _ in self._frames(timeout):
+        for rcmd, value, total, _, _ in self._frames(timeout):
             if rcmd == cmd and total == 1:
                 return value
         raise DeviceError("no reply to command 0x%04x" % cmd)
 
     def write(self, cmd, value, timeout=1.0):
         self._send(TYPE_WRITE, cmd, value)
-        for rcmd, echoed, total, _ in self._frames(timeout):
+        for rcmd, echoed, total, _, _ in self._frames(timeout):
             if rcmd == cmd and total == 1:
                 if echoed != value:
                     raise DeviceError(
@@ -323,7 +328,9 @@ class Dx1:
     def write_group_field(self, cmd, count, index, value, timeout=1.0):
         """Write one frame of a group; returns the acknowledged group."""
         self._send(TYPE_WRITE, cmd, value, total=count, cur=index)
-        group = self._collect(cmd, count, timeout)
+        # Only the 0x21 acknowledgement counts: the 0x10 copy the DAC sends
+        # after each change can arrive late and belong to a previous write.
+        group = self._collect(cmd, count, timeout, TYPE_WRITE_ACK)
         if group[index] != value:
             raise DeviceError(
                 "0x%04x[%d]: wrote %d, device reports %d"
@@ -331,9 +338,11 @@ class Dx1:
             )
         return group
 
-    def _collect(self, cmd, count, timeout):
+    def _collect(self, cmd, count, timeout, frame_type=None):
         group = {}
-        for rcmd, value, total, cur in self._frames(timeout):
+        for rcmd, value, total, cur, ftype in self._frames(timeout):
+            if frame_type is not None and ftype != frame_type:
+                continue
             if rcmd == cmd and total == count and 1 <= cur <= count:
                 group[cur] = value
                 if len(group) == count:
@@ -341,42 +350,53 @@ class Dx1:
         raise DeviceError("incomplete reply to group 0x%04x" % cmd)
 
 
+# --- state files ----------------------------------------------------------
+#
+# $XDG_RUNTIME_DIR/dx1ctl/gain    "low" | "high"
+# $XDG_RUNTIME_DIR/dx1ctl/volume  "<raw 0-990> <muted 0|1>" for the output
+#                                 the knob controls
+
+
+def state_path(name):
+    return os.path.join(runtime_dir(), name)
+
+
+def load_state(name):
+    try:
+        with open(state_path(name)) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def save_state(name, text):
+    # watch and the CLI both save after a write; per-process temp files keep
+    # their renames from colliding.
+    tmp = "%s.%d.tmp" % (state_path(name), os.getpid())
+    with open(tmp, "w") as f:
+        f.write(text + "\n")
+    os.replace(tmp, state_path(name))
+
+
+def clear_state(name):
+    try:
+        os.unlink(state_path(name))
+    except FileNotFoundError:
+        pass
+
+
 # --- gain -----------------------------------------------------------------
 
 
-def gain_path():
-    return os.path.join(runtime_dir(), "gain")
-
-
 def load_gain():
-    try:
-        with open(gain_path()) as f:
-            name = f.read().strip()
-    except OSError:
-        return None
+    name = load_state("gain")
     return name if name in GAIN_VALUES else None
-
-
-def save_gain(name):
-    # watch and the CLI both save after a write; per-process temp files keep
-    # their renames from colliding.
-    tmp = "%s.%d.tmp" % (gain_path(), os.getpid())
-    with open(tmp, "w") as f:
-        f.write(name + "\n")
-    os.replace(tmp, gain_path())
-
-
-def clear_gain():
-    try:
-        os.unlink(gain_path())
-    except FileNotFoundError:
-        pass
 
 
 def set_gain(name):
     with Dx1() as dac:
         dac.write(COMMANDS["gain"], GAIN_VALUES[name])
-    save_gain(name)
+    save_state("gain", name)
     return name
 
 
@@ -434,6 +454,15 @@ def control_target(state):
     return kind, field
 
 
+def active_volume(group):
+    """Return (raw, muted) for the output the knob controls."""
+    if group[OUT_STATE] & 8:  # fixed 0 dB
+        return VOLUME_MAX, False
+    kind, field = control_target(group[OUT_STATE])
+    mute_bit = 1 if kind == "analog" else 2
+    return group[field], bool(group[OUT_MUTE] & mute_bit)
+
+
 def require_next(dac):
     flag = dac.read(COMMANDS["feature_flag"])
     if flag != FEATURE_NEXT:
@@ -462,7 +491,9 @@ def volume(action):
             group = dac.write_group_field(
                 out, OUT_FRAMES, OUT_MUTE, group[OUT_MUTE] ^ mute_bit
             )
-        return group[field], bool(group[OUT_MUTE] & mute_bit)
+    raw, muted = active_volume(group)
+    save_state("volume", "%d %d" % (raw, muted))
+    return raw, muted
 
 
 def format_db(raw):
@@ -472,31 +503,88 @@ def format_db(raw):
 # --- watch ----------------------------------------------------------------
 
 
+def initial_output_group():
+    """Read the output group once, on Next firmware only; {} otherwise."""
+    try:
+        with Dx1() as dac:
+            if dac.read(COMMANDS["feature_flag"]) != FEATURE_NEXT:
+                return {}
+            return dac.read_group(COMMANDS["output"], OUT_FRAMES)
+    except (DeviceError, OSError):
+        return {}
+
+
+def record_volume(group):
+    """Save the active volume from a (possibly partial) group.
+
+    Returns True if it changed.
+    """
+    if not all(i in group for i in range(1, OUT_MUTE + 1)):
+        return False
+    try:
+        raw, muted = active_volume(group)
+    except DeviceError:
+        return False
+    text = "%d %d" % (raw, muted)
+    if text == load_state("volume"):
+        return False
+    save_state("volume", text)
+    print("volume: %s%s" % (format_db(raw), " (muted)" if muted else ""),
+          flush=True)
+    return True
+
+
 def watch():
-    """Track gain pushes from the DAC, reconnecting when it is replugged."""
-    connected = False
+    """Track gain and volume, reconnecting when the DAC is replugged.
+
+    Gain is learnt only from the pushes the DAC sends when it changes.
+    Volume is read once on connect (Next firmware), then kept up to date
+    from the output-group frames the DAC sends on knob, remote and host
+    changes. After each recorded change, $DX1CTL_ON_CHANGE runs through
+    `sh -c` if set, e.g. to refresh a status bar.
+    """
+    hook = os.environ.get("DX1CTL_ON_CHANGE")
+
+    def changed():
+        if hook:
+            subprocess.run(["sh", "-c", hook], check=False)
+
+    def forget():
+        clear_state("gain")  # changes made while away are invisible
+        clear_state("volume")
+        changed()
+
+    forget()
     while True:
         try:
             fd = open_hidraw(os.O_RDONLY)
         except DeviceError:
-            connected = False
             time.sleep(2)
             continue
-        if not connected:
-            clear_gain()  # changes made while away are invisible
-            connected = True
+        group = initial_output_group()
+        if record_volume(group):
+            changed()
         try:
             while True:
                 select.select([fd], [], [])
                 parsed = parse_frame(os.read(fd, 64))
-                if not parsed or parsed[0] != COMMANDS["gain"]:
+                if not parsed:
                     continue
-                name = GAIN_NAMES.get(parsed[1])
-                if name and name != load_gain():
-                    save_gain(name)
-                    print("gain: %s" % name, flush=True)
+                cmd, value, total, cur, _ = parsed
+                if cmd == COMMANDS["gain"] and total == 1:
+                    name = GAIN_NAMES.get(value)
+                    if name and name != load_gain():
+                        save_state("gain", name)
+                        print("gain: %s" % name, flush=True)
+                        changed()
+                elif cmd == COMMANDS["output"] and total == OUT_FRAMES:
+                    if not 1 <= cur <= OUT_FRAMES:
+                        continue
+                    group[cur] = value
+                    if record_volume(group):
+                        changed()
         except OSError:
-            connected = False  # device went away
+            forget()  # device went away
         finally:
             os.close(fd)
 

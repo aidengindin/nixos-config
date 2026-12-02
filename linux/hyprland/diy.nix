@@ -126,6 +126,7 @@ let
       gawk
       gnugrep
       libnotify
+      procps
     ] "dx1ctl=${lib.optionalString config.agindin.dx1ctl.enable (getExe customPkgs.dx1ctl)}\n";
     nixRun = script "nix-run" [
       config.nix.package
@@ -171,7 +172,7 @@ let
       "hyprland/language"
       "network"
       "bluetooth"
-      "wireplumber"
+      "custom/volume"
       "custom/ddc"
       "backlight"
       "custom/battery"
@@ -314,15 +315,15 @@ let
       tooltip-format-enumerate-connected-battery = "{device_alias}  {device_battery_percentage}%";
       on-click = getExe scripts.bluetooth;
     };
-    wireplumber = {
-      format = "{icon} {volume}%";
-      format-muted = "󰝟";
-      format-icons = [
-        "󰕿"
-        "󰖀"
-        "󰕾"
-      ];
-      max-volume = 100;
+    # Replaces the wireplumber module so the TOPPING DX1 II can show its own
+    # volume in dB (PipeWire stays pinned at 100% for it); other sinks show
+    # PipeWire's percentage. Refreshed on RTMIN+13 by scripts/volume.sh and
+    # `dx1ctl watch`, and polled for changes made elsewhere.
+    "custom/volume" = {
+      exec = "${getExe scripts.volume} status";
+      return-type = "json";
+      interval = 2;
+      signal = 13;
       on-click = getExe scripts.audio;
       on-click-middle = "${getExe scripts.volume} mute";
       on-click-right = getExe pkgs.pwvucontrol;
@@ -399,6 +400,11 @@ let
 in
 {
   config = mkIf (cfg.enable && cfg.shell == "diy") {
+    # Refresh the bar's volume module when the DAC's gain or volume changes.
+    systemd.user.services.dx1ctl-watch.environment = mkIf config.agindin.dx1ctl.enable {
+      DX1CTL_ON_CHANGE = "${pkgs.procps}/bin/pkill -RTMIN+13 -x waybar";
+    };
+
     # Shell binds appended to hyprland.lua (mainMod is a local defined there).
     agindin.hyprland.shellLua = ''
       -- DIY shell binds (agindin.hyprland.shell = "diy"), from linux/hyprland/diy.nix.
