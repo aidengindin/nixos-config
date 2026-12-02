@@ -9,6 +9,7 @@
 {
   config,
   lib,
+  pkgs,
   customPkgs,
   ...
 }:
@@ -39,9 +40,15 @@ in
     # The second rule covers the raw USB node, which TOPPING's web app needs
     # for firmware updates over WebUSB. The DAC re-enumerates into DFU mode
     # with the same 152a:8750, so one rule covers both modes.
-    services.udev.extraRules = ''
-      KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="152a", ATTRS{idProduct}=="8750", MODE="0660", TAG+="uaccess"
-      SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="152a", ATTR{idProduct}=="8750", MODE="0660", TAG+="uaccess"
-    '';
+    #
+    # These must sort before systemd's 73-seat-late.rules, which turns the
+    # uaccess tag into an ACL for the seat user. services.udev.extraRules
+    # lands in 99-local.rules, after that step, where the tag does nothing.
+    services.udev.packages = [
+      (pkgs.writeTextDir "lib/udev/rules.d/70-topping-dx1.rules" ''
+        KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="152a", ATTRS{idProduct}=="8750", MODE="0660", TAG+="uaccess"
+        SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="152a", ATTR{idProduct}=="8750", MODE="0660", TAG+="uaccess"
+      '')
+    ];
   };
 }
