@@ -285,14 +285,16 @@ in
     # because that option is a plain list of paths and cannot carry ownership.
     # It has to: impermanence creates the backing directory under /persist and
     # bind-mounts it, and both ends come out root-owned otherwise.
-    environment.persistence."/persist".directories = mkIf config.agindin.impermanence.enable [
-      {
-        directory = "/var/lib/anduin";
-        user = cfg.user;
-        group = cfg.group;
-        mode = "0750";
-      }
-    ];
+    environment.persistence = mkIf config.agindin.impermanence.enable {
+      "/persist".directories = [
+        {
+          directory = "/var/lib/anduin";
+          user = cfg.user;
+          group = cfg.group;
+          mode = "0750";
+        }
+      ];
+    };
 
     # Own the state tree explicitly. systemd's StateDirectory= only materializes
     # when a unit runs (and won't re-own the mountpoint) — so the interactive

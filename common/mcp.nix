@@ -19,7 +19,7 @@ let
     getExe
     ;
 
-  mcpPkgs = mcpServersNix.packages.${pkgs.system};
+  mcpPkgs = mcpServersNix.packages.${pkgs.stdenv.hostPlatform.system};
 
   # Unstable moved python mcp to 2.x, which fastmcp (the framework ha-mcp and
   # mcp-nixos use) doesn't support yet — nixpkgs marks fastmcp-slim broken

@@ -35,6 +35,9 @@ in
         REMOTE_USER_AUTH = "0";
         SECRET_KEY_FILE = config.age.secrets.tandoor-secret-key.path;
         ALLOWED_HOSTS = cfg.domain;
+        # Keep media out of the state dir (GHSA-g8w3-p77x-mmxh); the 26.05
+        # default, which pre-26.05 stateVersions must opt into explicitly.
+        MEDIA_ROOT = "/var/lib/tandoor-recipes/media";
       };
     };
 

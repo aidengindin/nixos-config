@@ -314,6 +314,8 @@
 
                   # Set a simple password for ssh login
                   users.users.root.password = "password";
+                  # The installer profile sets this to "", which conflicts with the above.
+                  users.users.root.initialHashedPassword = nixpkgs.lib.mkForce null;
 
                   networking.networkmanager.enable = true;
 

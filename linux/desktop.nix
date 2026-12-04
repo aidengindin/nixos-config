@@ -59,6 +59,8 @@ in
             package = pkgs.noto-fonts;
             size = 12;
           };
+          # Keep the pre-26.05 default: theme GTK4 apps the same as GTK3.
+          gtk4.theme = config.home-manager.users.agindin.gtk.theme;
         };
 
         qt = {
