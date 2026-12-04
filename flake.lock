@@ -492,11 +492,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1786805597,
-        "narHash": "sha256-MsvaVgiQiY5uQ4EOd4gnCQXYmIcq2kqRANHG4llmpyQ=",
+        "lastModified": 1796410117,
+        "narHash": "sha256-1XFjHKadw4Bw6aZGxLTRXOq1OOIMk54A7nodQV49XSQ=",
         "owner": "aidengindin",
         "repo": "liftosaur-sync",
-        "rev": "a3bb453be85a167a7dfc828609a31ab4ff4f1d77",
+        "rev": "8884eb8a1465dd75a5565603ba50a2eb042b1113",
         "type": "github"
       },
       "original": {
