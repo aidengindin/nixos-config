@@ -24,8 +24,9 @@ watch
   Runs forever as the DAC's daemon (a user service). It records gain in
   $XDG_RUNTIME_DIR/dx1ctl/gain, learnt from the pushes the DAC sends when
   gain changes. On firmware 16.x it also keeps the active volume in
-  .../dx1ctl/volume ("<raw> <muted>"): read on connect, then updated from
-  the DAC's pushes (knob, remote, host).
+  .../dx1ctl/volume ("<raw> <muted>"): read on connect, updated from the
+  DAC's pushes (knob, remote, host), and re-read every couple of seconds
+  while idle, because pushes are not reliable.
   It also takes "volume up|down|mute" datagrams on .../dx1ctl/socket and
   applies them to a target at once, publishing it before the DAC answers.
   It keeps at most one write in flight and sends the latest target when
@@ -531,6 +532,10 @@ class Daemon:
     """
 
     WRITE_TIMEOUT = 0.6
+    # Knob pushes sometimes never arrive, so an idle daemon re-reads the
+    # output group this often. Otherwise a missed push leaves a stale base,
+    # and the next key press jumps from it.
+    POLL_INTERVAL = 2.0
 
     def __init__(self):
         self.hook = os.environ.get("DX1CTL_ON_CHANGE")
@@ -541,7 +546,9 @@ class Daemon:
         self.reset()
 
     def reset(self):
+        self.flag = None  # feature flag, once the DAC has answered
         self.next = False
+        self.next_poll = 0.0
         self.group = {}
         self.pending_volume = None  # target raw value for the active field
         self.pending_mute = None  # target mute bits
@@ -675,6 +682,7 @@ class Daemon:
                 print("gain: %s" % name, flush=True)
                 self.emit("gain", "device")
         elif cmd == COMMANDS["feature_flag"] and total == 1:
+            self.flag = value
             self.next = value == FEATURE_NEXT
             if self.next:
                 self.send(TYPE_READ, COMMANDS["output"], 0)
@@ -715,11 +723,29 @@ class Daemon:
 
     # -- main loop ---------------------------------------------------------
 
+    def resync(self):
+        """Re-read the device when idle: the feature flag until it has
+        answered (the first read can be lost while the DAC is still
+        enumerating), then the output group. Never while a write is pending,
+        so a read cannot race our own changes."""
+        if self.fd is None or time.monotonic() < self.next_poll:
+            return
+        self.next_poll = time.monotonic() + self.POLL_INTERVAL
+        idle = not self.inflight and (self.pending_volume,
+                                      self.pending_mute) == (None, None)
+        if self.flag is None:
+            self.send(TYPE_READ, COMMANDS["feature_flag"], 0)
+        elif self.next and idle:
+            self.send(TYPE_READ, COMMANDS["output"], 0)
+
     def poll(self, timeout):
         """Wait for device frames, commands or timers; one pass."""
+        if self.fd is not None:
+            left = max(0, self.next_poll - time.monotonic())
+            timeout = left if timeout is None else min(timeout, left)
         if self.inflight:
             left = self.inflight[2] + self.WRITE_TIMEOUT - time.monotonic()
-            timeout = max(0, min(timeout, left)) if timeout else max(0, left)
+            timeout = max(0, left) if timeout is None else max(0, min(timeout, left))
         if self.hook_proc:
             timeout = min(timeout, 0.05) if timeout is not None else 0.05
         fds = [self.sock] + ([self.fd] if self.fd is not None else [])
@@ -736,6 +762,7 @@ class Daemon:
         ):
             self.inflight = None  # lost; resend the latest target
             self.maybe_send()
+        self.resync()
         self.run_hook()
 
     def run(self):
@@ -749,7 +776,8 @@ class Daemon:
                 while time.monotonic() < deadline:
                     self.poll(max(0, deadline - time.monotonic()))
                 continue
-            self.send(TYPE_READ, COMMANDS["feature_flag"], 0)
+            self.reset()
+            self.next_poll = time.monotonic()  # read the flag right away
             try:
                 while True:
                     self.poll(None)
