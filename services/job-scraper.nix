@@ -273,14 +273,16 @@ in
     # directory the mount then hides, and the unit is left running as its own
     # user against a root-owned directory until the next reboot.
     # StateDirectory= does not re-own an existing mountpoint either.
-    environment.persistence."/persist".directories = mkIf config.agindin.impermanence.enable [
-      {
-        directory = cfg.stateDir;
-        user = cfg.user;
-        group = cfg.group;
-        mode = "0700";
-      }
-    ];
+    environment.persistence = mkIf config.agindin.impermanence.enable {
+      "/persist".directories = [
+        {
+          directory = cfg.stateDir;
+          user = cfg.user;
+          group = cfg.group;
+          mode = "0700";
+        }
+      ];
+    };
 
     systemd.timers.job-scraper = {
       wantedBy = [ "timers.target" ];

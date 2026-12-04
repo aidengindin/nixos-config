@@ -20,6 +20,6 @@
   intervals-dawarich-sync = pkgs.callPackage ./intervals-dawarich-sync.nix { };
   pseg-import = pkgs.callPackage ./pseg-import.nix { };
   dx1ctl = pkgs.callPackage ./dx1ctl.nix { };
-  anduin = anduin.packages.${pkgs.system}.anduin;
-  job-scraper = job-scraper.packages.${pkgs.system}.job-scraper;
+  anduin = anduin.packages.${pkgs.stdenv.hostPlatform.system}.anduin;
+  job-scraper = job-scraper.packages.${pkgs.stdenv.hostPlatform.system}.job-scraper;
 }

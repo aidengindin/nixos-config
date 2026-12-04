@@ -65,7 +65,7 @@
     environment.systemPackages = with pkgs; [
       lm_sensors
       (lib.hiPrio pkgs.uutils-coreutils-noprefix)
-      colmena.packages.${pkgs.system}.colmena
+      colmena.packages.${pkgs.stdenv.hostPlatform.system}.colmena
     ];
 
     security.sudo-rs = {

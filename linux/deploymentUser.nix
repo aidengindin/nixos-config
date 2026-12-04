@@ -138,13 +138,15 @@ in
     # the /persist target under a root-owned parent, so the wrapper (running as
     # nixos-deploy) got EACCES appending to it. A directory persist lets us own
     # the persistent copy.
-    environment.persistence."/persist".directories = lib.mkIf config.agindin.impermanence.enable [
-      {
-        directory = "/var/lib/nixos-deploy";
-        user = "nixos-deploy";
-        group = "nixos-deploy";
-        mode = "0700";
-      }
-    ];
+    environment.persistence = lib.mkIf config.agindin.impermanence.enable {
+      "/persist".directories = [
+        {
+          directory = "/var/lib/nixos-deploy";
+          user = "nixos-deploy";
+          group = "nixos-deploy";
+          mode = "0700";
+        }
+      ];
+    };
   };
 }

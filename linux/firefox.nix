@@ -62,6 +62,8 @@ in
       programs.firefox = {
         enable = true;
         package = pkgs.firefox;
+        # Keep the pre-26.05 location; ~/.mozilla is what impermanence persists.
+        configPath = ".mozilla/firefox";
         nativeMessagingHosts = with pkgs; [
           tridactyl-native
         ];

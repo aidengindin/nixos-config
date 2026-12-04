@@ -13,6 +13,8 @@
     };
     programs.yazi = {
       enable = true;
+      # Keep the pre-26.05 wrapper name.
+      shellWrapperName = "yy";
     };
   };
 }
